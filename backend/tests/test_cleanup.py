@@ -116,3 +116,21 @@ def test_samsung_era_database_is_migrated(tmp_path: Path):
     assert not any(key.startswith("tv_") or key == "samsung_token" for key in keys)
     assert "tv_uploads" not in tables and "display_pushes" in tables
     assert "tv_confirmed" not in columns
+
+
+def test_fork_collage_colors_move_to_paper_and_font_tone(tmp_path: Path):
+    with sqlite3.connect(tmp_path / "birdframe.db") as db:
+        db.executescript(
+            """
+            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, secret INTEGER NOT NULL DEFAULT 0);
+            INSERT INTO settings(key,value,secret) VALUES
+              ('paper_tone','"#f2e4c9"',0), ('background_color','"#203040"',0), ('text_color','""',0);
+            """
+        )
+    store = Store(tmp_path)
+    settings = store.get_settings()
+    assert settings.paper_tone == "#203040"
+    assert settings.font_tone == "#4a3929"  # An empty text colour keeps upstream's default ink.
+    with store.connection() as db:
+        keys = {row["key"] for row in db.execute("SELECT key FROM settings")}
+    assert not keys & {"background_color", "text_color"}

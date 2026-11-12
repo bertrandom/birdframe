@@ -3,6 +3,7 @@ export type Health = { status: string; version: string; composition_revision: nu
 export type Detection = { id: string; common_name: string; scientific_name?: string; confidence?: number; detected_at: string; source_type?: string };
 export type Display = { revision?: number; mode?: string; image_url?: string; width?: number; height?: number; created_at?: string; spotlight_until?: string | null; species?: Array<{ common_name: string; count?: number }> };
 export type RecentBird = { common_name: string; scientific_name?: string; count: number; confidence?: number; latest_at: string; image_url: string; has_artwork?: boolean };
+export type AtlasBird = { common_name: string; scientific_name: string; detections: number; score: number; score_label: string; has_artwork?: boolean; image_url: string };
 export type LogEntry = { id: number; level: string; message: string; created_at: string };
 export type LogPage = { items: LogEntry[]; total: number; limit: number; offset: number };
 export type SourceTestResult = { available: boolean; detail?: string | null };
@@ -10,6 +11,7 @@ export type User = { id: number; username: string; is_admin: boolean; created_at
 export type AuthSession = { username: string; is_admin: boolean; api_key: string };
 export type ApiKey = { id: number; name: string; prefix: string; created_at: string; last_used_at?: string | null };
 export type ApiKeyCreated = ApiKey & { key: string };
+export type AvianVisitorsBundle = { id: string; target_id: string; version: string; name: string; description: string; creator: string; source: "official" | "community"; coverage: string; style: string; species_count: number | null; license: string };
 
 const API_KEY_STORAGE = "birdframe_api_key";
 
@@ -40,7 +42,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const response = await fetch(`/api/v1${path}`, { ...init, headers, signal: controller.signal });
     if (!response.ok) {
       let detail = `Request failed (${response.status})`;
-      try { detail = (await response.json()).detail || detail; } catch { /* non-JSON error body */ }
+      try {
+        const body = await response.json();
+        const rawDetail = body.detail;
+        detail = Array.isArray(rawDetail)
+          ? rawDetail.map((item: { msg?: string }) => item.msg).filter(Boolean).join("; ") || detail
+          : typeof rawDetail === "string" ? rawDetail : detail;
+      } catch { /* non-JSON error body */ }
       throw new ApiError(response.status, detail);
     }
     return response.status === 204 ? (undefined as T) : response.json() as Promise<T>;
@@ -69,14 +77,17 @@ export const api = {
   saveSettings: (body: Record<string, unknown>) => request<Record<string, unknown>>("/settings", { method: "PUT", body: JSON.stringify(body) }),
   testSource: (body: { source: "birdnet_go"; url?: string }) => request<SourceTestResult>("/sources/test", { method: "POST", body: JSON.stringify(body) }),
   display: () => request<Display>("/display/current.json"),
+  detections: (hours = 168) => request<Detection[]>(`/detections?hours=${hours}`),
   birds: () => request<RecentBird[]>("/birds/recent"),
   refresh: () => request<Display>("/compositions/rebuild", { method: "POST" }),
   pushEo1: () => request<{ id: number }>("/eo1/push", { method: "POST" }),
   models: () => request<Array<{ id: string; name?: string; pricing?: unknown }>>("/openrouter/models"),
-  occurrences: () => request<Array<{ common_name: string; scientific_name: string; score: number; has_artwork?: boolean }>>("/art/occurrences"),
+  occurrences: () => request<Array<Omit<AtlasBird, "image_url">>>("/art/occurrences"),
   generateArt: (body: { species: Array<{ common_name: string; scientific_name: string }>; model?: string; poses?: "one" | "both" }) => request<{ id: number }>("/art/generate", { method: "POST", body: JSON.stringify(body) }),
   packs: () => request<Array<{ id: string; illustrations: number; sketches: number }>>("/art/packs"),
   packageCatalog: () => request<Array<{ id: string; version?: string; download_url: string; sha256: string }>>("/art/packages/catalog"),
+  avianVisitorsCatalog: () => request<AvianVisitorsBundle[]>("/art/avianvisitors/catalog"),
+  installAvianVisitorsBundle: (id: string) => request<{ id: number }>("/art/avianvisitors/install", { method: "POST", body: JSON.stringify({ id }) }),
   uploadPackage: (file: File) => request<{ id: number }>("/art/packages/upload", { method: "POST", headers: { "Content-Type": "application/zip", "X-BirdFrame-Filename": file.name }, body: file }),
   installPackageUrl: (url: string, package_id?: string) => request<{ id: number }>("/art/packages/install-url", { method: "POST", body: JSON.stringify({ url, package_id: package_id || "" }) }),
   jobs: () => request<Array<{ id: number; kind: string; status: string; error?: string; updated_at: string; result?: { phase?: string; progress?: number } }>>("/jobs"),

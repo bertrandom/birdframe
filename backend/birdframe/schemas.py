@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class PublicSettings(BaseModel):
-    location_label: str = ""
-    latitude: float | None = None
-    longitude: float | None = None
+    location_label: str = Field(default="", max_length=200)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
     timezone: str = "UTC"
     language: Literal["en", "no"] = "no"
     detection_source: Literal["birdweather", "birdweather_public", "birdnet_go"] = "birdweather_public"
@@ -36,13 +38,11 @@ class PublicSettings(BaseModel):
     output_width: int = Field(default=1080, ge=640, le=7680)
     output_height: int = Field(default=1920, ge=360, le=4320)
     labels_enabled: bool = False
+    collage_handwritten_names_enabled: bool = False
     legend_script_size: Literal["small", "medium", "large"] = "medium"
     collage_style: Literal["classic", "avianvisitors_horizontal", "avianvisitors_exact"] = "classic"
     paper_tone: str = "#f2e4c9"
-    # Empty keeps the collage on the paper tone used for generated artwork.
-    background_color: str = Field(default="", pattern=r"^(#[0-9a-fA-F]{6})?$")
-    # Empty keeps the original brown ink for titles, legends and numbers.
-    text_color: str = Field(default="", pattern=r"^(#[0-9a-fA-F]{6})?$")
+    font_tone: str = "#4a3929"
     palette: Literal["classic", "muted", "vivid"] = "classic"
     collage_density: Literal["sparse", "standard", "full"] = "standard"
     pose_preference: Literal["balanced", "perched", "flight"] = "balanced"
@@ -57,6 +57,36 @@ class PublicSettings(BaseModel):
     occurrence_season: Literal["current", "all_year"] = "current"
     custom_prompt_addendum: str = Field(default="", max_length=4000)
     openrouter_model: str = Field(default="", max_length=250)
+
+    @field_validator("location_label", "timezone", mode="before")
+    @classmethod
+    def strip_location_text(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("Enter a valid IANA time zone, such as Europe/Oslo or America/New_York") from None
+        return value
+
+    @field_validator("paper_tone", "font_tone")
+    @classmethod
+    def validate_artwork_color(cls, value: str) -> str:
+        value = value.strip()
+        if re.fullmatch(r"#[0-9a-fA-F]{6}", value) is None:
+            raise ValueError("Choose a six-digit hex color such as #f2e4c9")
+        return value.lower()
+
+    @field_validator("longitude")
+    @classmethod
+    def require_coordinate_pair(cls, value: float | None, info) -> float | None:
+        latitude = info.data.get("latitude")
+        if (latitude is None) != (value is None):
+            raise ValueError("Enter both latitude and longitude, or leave both blank")
+        return value
 
 
 class SettingsUpdate(PublicSettings):
@@ -112,6 +142,10 @@ class PackageInstallRequest(BaseModel):
 class PackageUrlInstallRequest(BaseModel):
     url: str = Field(min_length=1, max_length=2000)
     package_id: str = Field(default="", max_length=128)
+
+
+class AvianVisitorsInstallRequest(BaseModel):
+    id: str = Field(min_length=1, max_length=80, pattern=r"^[a-z0-9][a-z0-9._-]*$")
 
 
 class SourceTestRequest(BaseModel):

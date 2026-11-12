@@ -111,6 +111,16 @@ class Store:
                 """
             )
             self._drop_samsung_state(db)
+            self._adopt_upstream_artwork_colors(db)
+
+    @staticmethod
+    def _adopt_upstream_artwork_colors(db: sqlite3.Connection) -> None:
+        """Carry the fork's collage colours over to upstream's paper_tone and font_tone."""
+        for old, new in (("background_color", "paper_tone"), ("text_color", "font_tone")):
+            row = db.execute("SELECT value FROM settings WHERE key=? AND secret=0", (old,)).fetchone()
+            if row and json.loads(row["value"]):
+                db.execute("INSERT OR REPLACE INTO settings(key,value,secret) VALUES(?,?,0)", (new, row["value"]))
+            db.execute("DELETE FROM settings WHERE key=?", (old,))
 
     @staticmethod
     def _drop_samsung_state(db: sqlite3.Connection) -> None:
