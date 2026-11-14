@@ -27,6 +27,9 @@
 * Find pack artwork for species whose scientific name has changed, such as
   Cooper's Hawk (*Astur cooperii*, formerly *Accipiter cooperii*) and Evening
   Grosbeak (*Hesperiphona vespertina*, formerly *Coccothraustes vespertinus*).
+* Remove installed artwork packs from Setup's **Installed packs** list or with
+  `DELETE /api/v1/art/packs/<id>`. Removing the selected pack switches artwork
+  back to all installed packs.
 
 ## 0.2.0
 
