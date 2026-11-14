@@ -24,6 +24,9 @@
   settings are migrated on startup (update interval, auto-update, and quiet
   hours carry over; TV host, MAC, matte, wake, and Samsung token are deleted).
   Pushes are recorded in a new `display_pushes` table instead of `tv_uploads`.
+* Find pack artwork for species whose scientific name has changed, such as
+  Cooper's Hawk (*Astur cooperii*, formerly *Accipiter cooperii*) and Evening
+  Grosbeak (*Hesperiphona vespertina*, formerly *Coccothraustes vespertinus*).
 
 ## 0.2.0
 
