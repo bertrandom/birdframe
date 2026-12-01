@@ -74,7 +74,9 @@ the pack available to the collage.
 The local ZIP upload also accepts native AvianVisitors bundle ZIPs. BirdFrame
 validates the bundle manifest and each PNG checksum, then stores BirdFrame
 metadata alongside the original AvianVisitors manifest. If a collection is
-split across packs, choose **All installed packs** to search them together.
+split across packs, add each of them to the pack priority list under
+**Appearance**; BirdFrame searches the listed packs in order, after generated
+artwork.
 
 ## Export for the AvianVisitors hosted catalog
 
@@ -201,11 +203,10 @@ the pack and treatment under **Collage style**. For a source build, placing a
 pack under `assets/packs/` causes Docker to seed it into `/data/art/packages`
 on first startup; mapped data is never overwritten on later restarts.
 
-**Remove** under **Installed packs** deletes that pack's folder from
-`/data/art/packages` and re-renders the collage. If it was the selected pack,
-the selection falls back to **All installed packs**. The same action is
-available as `DELETE /api/v1/art/packs/<id>`. Reinstall a removed pack from its
-catalog, URL, or ZIP.
+Administrators can **Remove** an installed pack. BirdFrame deletes its folder
+from `/data/art/packages`, drops it from the pack priority list, and re-renders
+the collage. The same action is available as `DELETE /api/v1/art/packs/<id>`.
+Reinstall a removed pack from its catalog, URL, or ZIP.
 
 Before publishing, test both treatments, a species with two poses, a species
 with no matching asset, and a full-screen 16:9 composition. Run the automated

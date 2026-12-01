@@ -106,31 +106,26 @@ def _species_slugs(species: SpeciesCount) -> list[str]:
 
 def _find_species_asset(
     art_dir: Path, species: SpeciesCount, poses: Iterable[str],
-    package_id: str = "all", asset_variant: str = "illustrations",
+    package_id: str | list[str] = "all", asset_variant: str = "illustrations",
 ) -> Path | None:
     """First existing generated or packaged asset for the species, or None.
 
-    Generated art wins over packs; within each, the detection's own
-    scientific name is tried before its aliases.
+    Generated art wins over packs, and packs are searched in the selected
+    priority order. Within each, the detection's own scientific name is
+    tried before its aliases.
     """
     poses = tuple(poses)
     slugs = _species_slugs(species)
     for slug in slugs:
         for pose in poses:
             candidate = art_dir / "species" / slug / f"{pose}.png"
-            if candidate.exists():
+            if candidate.is_file():
                 return candidate
-    package_root = art_dir / "packages"
-    if not package_root.exists():
-        return None
-    packages = sorted(package_root.iterdir())
-    if package_id != "all":
-        packages = [package for package in packages if package.name == package_id]
-    for slug in slugs:
-        for package in packages:
+    for package in _selected_packs(art_dir, package_id):
+        for slug in slugs:
             for pose in poses:
                 for candidate in _packaged_candidates(package, slug, pose, asset_variant):
-                    if candidate.exists():
+                    if candidate.is_file():
                         return candidate
     return None
 
@@ -200,11 +195,23 @@ def _demo_bird(species: SpeciesCount, pose: str, palette_name: str) -> Image.Ima
     return image
 
 
+def _selected_packs(art_dir: Path, selection: str | list[str]) -> list[Path]:
+    root = art_dir / "packages"
+    if not root.is_dir():
+        return []
+    installed = {pack.name: pack for pack in sorted(root.iterdir()) if pack.is_dir()}
+    if selection == "all":
+        return list(installed.values())
+    ids = [selection] if isinstance(selection, str) else selection
+    return [installed[name] for name in dict.fromkeys(ids) if name in installed]
+
+
 def load_species_asset(
     art_dir: Path, species: SpeciesCount, pose: str, palette: str,
-    package_id: str = "all", asset_variant: str = "illustrations",
+    package_id: str | list[str] = "all", asset_variant: str = "illustrations",
 ) -> Image.Image:
-    found = _find_species_asset(art_dir, species, (pose,), package_id, asset_variant)
+    other_pose = "flight" if pose == "perched" else "perched"
+    found = _find_species_asset(art_dir, species, (pose, other_pose), package_id, asset_variant)
     if found is None:
         return _demo_bird(species, pose, palette)
     with Image.open(found) as asset:
@@ -212,7 +219,7 @@ def load_species_asset(
 
 
 def species_has_asset(
-    art_dir: Path, species: SpeciesCount, package_id: str = "all",
+    art_dir: Path, species: SpeciesCount, package_id: str | list[str] = "all",
     asset_variant: str = "illustrations",
 ) -> bool:
     """True when a real generated or packaged asset exists for this species.
@@ -596,7 +603,7 @@ def journal_image(species: list[SpeciesCount], settings: PublicSettings, art_dir
         cell_y = grid_top + row * row_height
         pose = "perched" if settings.pose_preference == "balanced" else settings.pose_preference
         asset = load_species_asset(art_dir, bird, pose, settings.palette,
-                                   settings.asset_pack_id, settings.asset_variant)
+                                   settings.pack_selection, settings.asset_variant)
         box_w = col_width * 0.84
         box_h = row_height * 0.56
         ratio = min(box_w / asset.width, box_h / asset.height)
@@ -749,7 +756,7 @@ def collage_image(species: list[SpeciesCount], settings: PublicSettings, art_dir
             pose = "flight" if (seed + index) % 2 else "perched"
         else:
             pose = settings.pose_preference
-        asset = load_species_asset(art_dir, item, pose, settings.palette, settings.asset_pack_id, settings.asset_variant)
+        asset = load_species_asset(art_dir, item, pose, settings.palette, settings.pack_selection, settings.asset_variant)
         area = area_budget * scores[index] / sum(scores)
         if avian_exact:
             minimum = art_width * height * (0.010 if len(species) <= 8 else 0.0075 if len(species) <= 20 else 0.0055)
@@ -848,7 +855,7 @@ def latest_visitor_image(species: list[SpeciesCount], settings: PublicSettings, 
         return collage_image([], settings, art_dir)
     bird = max(species, key=lambda item: item.latest_at)
     pose = "perched" if settings.pose_preference == "balanced" else settings.pose_preference
-    asset = load_species_asset(art_dir, bird, pose, settings.palette, settings.asset_pack_id, settings.asset_variant)
+    asset = load_species_asset(art_dir, bird, pose, settings.palette, settings.pack_selection, settings.asset_variant)
     max_height = int(height * 0.82)
     max_width = int(width * 0.62)
     ratio = min(max_width / asset.width, max_height / asset.height)
@@ -857,7 +864,7 @@ def latest_visitor_image(species: list[SpeciesCount], settings: PublicSettings, 
     canvas.paste(asset, (x, y), asset)
     if settings.labels_enabled:
         draw = ImageDraw.Draw(canvas)
-        draw.text((48, height - 100), bird.common_name, fill=ink)
+        draw.text((48, height - 100), _localized_name(bird, settings.language), fill=ink)
         if bird.scientific_name:
             draw.text((48, height - 60), bird.scientific_name, fill=ink)
     return canvas, [{"common_name": bird.common_name, "scientific_name": bird.scientific_name, "count": bird.count,
@@ -884,7 +891,7 @@ def spotlight_image(bird: SpeciesCount, settings: PublicSettings, art_dir: Path)
     name_y = height * 0.88
     draw.text((width / 2, name_y), bird.common_name, font=name_font, fill=ink, anchor="ms")
     pose = "perched" if settings.pose_preference == "balanced" else settings.pose_preference
-    asset = load_species_asset(art_dir, bird, pose, settings.palette, settings.asset_pack_id, settings.asset_variant)
+    asset = load_species_asset(art_dir, bird, pose, settings.palette, settings.pack_selection, settings.asset_variant)
     art_top = heading_y + unit * 0.09
     art_bottom = name_y - name_size * 1.4
     ratio = min(width * 0.78 / asset.width, (art_bottom - art_top) / asset.height)

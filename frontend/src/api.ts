@@ -3,7 +3,7 @@ export type Health = { status: string; version: string; composition_revision: nu
 export type Detection = { id: string; common_name: string; scientific_name?: string; confidence?: number; detected_at: string; source_type?: string };
 export type Display = { revision?: number; mode?: string; image_url?: string; width?: number; height?: number; created_at?: string; spotlight_until?: string | null; species?: Array<{ common_name: string; count?: number }> };
 export type RecentBird = { common_name: string; scientific_name?: string; count: number; confidence?: number; latest_at: string; image_url: string; has_artwork?: boolean };
-export type AtlasBird = { common_name: string; scientific_name: string; detections: number; score: number; score_label: string; has_artwork?: boolean; image_url: string };
+export type AtlasBird = { common_name: string; scientific_name: string; detections: number; has_artwork: boolean };
 export type LogEntry = { id: number; level: string; message: string; created_at: string };
 export type LogPage = { items: LogEntry[]; total: number; limit: number; offset: number };
 export type SourceTestResult = { available: boolean; detail?: string | null };
@@ -51,6 +51,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       } catch { /* non-JSON error body */ }
       throw new ApiError(response.status, detail);
     }
+    if (response.headers.get("Content-Type") === "image/jpeg") return await response.blob() as T;
     return response.status === 204 ? (undefined as T) : response.json() as Promise<T>;
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
@@ -82,10 +83,12 @@ export const api = {
   refresh: () => request<Display>("/compositions/rebuild", { method: "POST" }),
   pushEo1: () => request<{ id: number }>("/eo1/push", { method: "POST" }),
   models: () => request<Array<{ id: string; name?: string; pricing?: unknown }>>("/openrouter/models"),
-  occurrences: () => request<Array<Omit<AtlasBird, "image_url">>>("/art/occurrences"),
+  observedBirds: () => request<AtlasBird[]>("/birds/observed"),
+  generationPrompts: () => request<Array<{ id: string; name: string; direction: string }>>("/art/prompts"),
   generateArt: (body: { species: Array<{ common_name: string; scientific_name: string }>; model?: string; poses?: "one" | "both" }) => request<{ id: number }>("/art/generate", { method: "POST", body: JSON.stringify(body) }),
+  previewArtwork: (body: Record<string, unknown>) => request<Blob>("/art/preview", { method: "POST", body: JSON.stringify(body) }),
+  deletePack: (id: string) => request<void>("/art/packs/" + encodeURIComponent(id), { method: "DELETE" }),
   packs: () => request<Array<{ id: string; illustrations: number; sketches: number }>>("/art/packs"),
-  removePack: (id: string) => request<{ id: string; removed: boolean; selection_reset: boolean }>(`/art/packs/${encodeURIComponent(id)}`, { method: "DELETE" }),
   packageCatalog: () => request<Array<{ id: string; version?: string; download_url: string; sha256: string }>>("/art/packages/catalog"),
   avianVisitorsCatalog: () => request<AvianVisitorsBundle[]>("/art/avianvisitors/catalog"),
   installAvianVisitorsBundle: (id: string) => request<{ id: number }>("/art/avianvisitors/install", { method: "POST", body: JSON.stringify({ id }) }),

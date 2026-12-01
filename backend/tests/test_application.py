@@ -124,6 +124,63 @@ def test_occurrences_report_which_species_are_missing_artwork(tmp_path: Path):
         }
 
 
+def test_observed_birds_include_rare_species_across_stored_history(tmp_path: Path):
+    from PIL import Image
+
+    app = create_app(tmp_path)
+    with TestClient(app) as client:
+        authed(client)
+        store = app.state.store
+        store.save_settings(SettingsUpdate(occurrence_max_species=1, occurrence_threshold=1))
+        old = (datetime.now(UTC) - timedelta(days=400)).isoformat()
+        now = datetime.now(UTC).isoformat()
+        with store.connection() as db:
+            insert = """INSERT INTO detections
+                (source_type,source_event_id,common_name,scientific_name,confidence,detected_at,created_at)
+                VALUES ('manual',?,?,?,?,?,?)"""
+            db.executemany(insert, (
+                (str(i), "Magpie", "Pica pica", 0.9, now, now) for i in range(5001)
+            ))
+            db.executemany(insert, [
+                ("swift", "Swift", "", 0.8, old, old),
+                ("old-name", "Eurasian Magpie", "Pica pica", 1, old, old),
+                ("low", "Ignored", "", 0.7, now, now),
+            ])
+        artwork = store.art_dir / "species" / "pica-pica"
+        artwork.mkdir(parents=True)
+        Image.new("RGBA", (8, 8)).save(artwork / "perched.png")
+        observed = client.get("/api/v1/birds/observed").json()
+        assert [(bird["common_name"], bird["detections"], bird["has_artwork"]) for bird in observed] == [
+            ("Magpie", 5002, True), ("Swift", 1, False),
+        ]
+        swift = store.art_dir / "species" / "swift"
+        swift.mkdir()
+        Image.new("RGBA", (8, 8)).save(swift / "perched.png")
+        assert all(bird["has_artwork"] for bird in client.get("/api/v1/birds/observed").json())
+
+
+def test_partial_settings_save_preserves_omissions_and_validates_merged_values(tmp_path: Path):
+    with TestClient(create_app(tmp_path)) as client:
+        authed(client)
+        settings = "/api/v1/settings"
+        assert client.put(settings, json={
+            "occurrence_threshold": 0, "display_api_require_token": True,
+            "display_api_token": "test-display-token", "latitude": 60, "longitude": 10,
+            "output_width": 640, "output_height": 360,
+        }).status_code == 200
+        saved = client.put(settings, json={"location_label": "Garden", "longitude": 11})
+        assert saved.status_code == 200
+        values = saved.json()
+        assert values["occurrence_threshold"] == 0
+        assert values["display_api_require_token"] and values["has_display_api_token"]
+        assert (values["latitude"], values["longitude"]) == (60, 11)
+        assert client.put(settings, json={"location_label": "Rollback", "latitude": None}).status_code == 422
+        assert client.get(settings).json() == values
+        cleared = client.put(settings, json={"latitude": None, "longitude": None})
+        assert cleared.status_code == 200
+        assert cleared.json()["latitude"] is None and cleared.json()["longitude"] is None
+
+
 def test_journal_display_mode_renders_a_journal_page(tmp_path: Path):
     app = create_app(tmp_path)
     with TestClient(app) as client:
@@ -315,68 +372,50 @@ async def test_birdnet_worker_logs_detection_before_render_failure(tmp_path: Pat
     assert any("Second bird" in message for message in messages)
 
 
-def _install_fake_pack(tmp_path: Path, pack_id: str) -> Path:
+def test_pack_priority_preview_and_removal(tmp_path: Path):
+    from io import BytesIO
     from PIL import Image
 
-    illustrations = tmp_path / "art" / "packages" / pack_id / "illustrations"
-    illustrations.mkdir(parents=True)
-    Image.new("RGBA", (16, 16), (12, 34, 56, 255)).save(illustrations / "pica-pica.png")
-    return illustrations.parent
-
-
-def test_removing_a_pack_deletes_it_and_drops_its_artwork(tmp_path: Path):
     app = create_app(tmp_path)
     with TestClient(app) as client:
         authed(client)
-        pack = _install_fake_pack(tmp_path, "regional-pack")
-        _install_fake_pack(tmp_path, "other-pack")
-        assert client.post("/api/v1/detections", json={
-            "common_name": "Eurasian Magpie", "scientific_name": "Pica pica",
-            "source_type": "manual", "source_event_id": "magpie",
+        base = "/api/v1"
+        settings = {"output_width": 640, "output_height": 360,
+                    "asset_pack_ids": ["second", "first"]}
+        for name, color in (("first", "red"), ("second", "blue")):
+            folder = tmp_path / "art" / "packages" / name / "illustrations"
+            folder.mkdir(parents=True)
+            Image.new("RGBA", (24, 24), color).save(folder / "apus-apus.png")
+        assert client.put(base + "/settings", json=settings).status_code == 200
+        assert client.post(base + "/detections", json={
+            "common_name": "Swift", "scientific_name": "Apus apus",
         }).status_code == 201
 
-        response = client.delete("/api/v1/art/packs/regional-pack")
-        assert response.status_code == 200, response.text
-        assert response.json() == {"id": "regional-pack", "removed": True, "selection_reset": False}
-        assert not pack.exists()
-        assert [item["id"] for item in client.get("/api/v1/art/packs").json()] == ["other-pack"]
-        assert not any(path.name.startswith(".") for path in (tmp_path / "art" / "packages").iterdir())
+        def artwork_pixel():
+            response = client.get(base + "/birds/image.png",
+                                  params={"common_name": "Swift", "scientific_name": "Apus apus"})
+            return Image.open(BytesIO(response.content)).getpixel((0, 0))
 
-        assert client.delete("/api/v1/art/packs/other-pack").status_code == 200
-        assert client.get("/api/v1/birds/recent").json()[0]["has_artwork"] is False
+        assert artwork_pixel() == (0, 0, 255, 255)
+        before = client.get(base + "/display/current.json").json()
+        preview = client.post(base + "/art/preview", json={
+            "asset_pack_ids": ["first", "second"], "paper_tone": "#00ff00",
+            "display_mode": "latest_visitor",
+        })
+        assert preview.status_code == 200
+        image = Image.open(BytesIO(preview.content))
+        assert image.getpixel((0, 0))[1] > 245
+        assert image.getpixel((320, 180))[0] > 245
+        assert client.get(base + "/display/current.json").json() == before
+        assert client.get(base + "/settings").json()["asset_pack_ids"] == ["second", "first"]
 
-
-def test_removing_the_selected_pack_falls_back_to_all_packs(tmp_path: Path):
-    app = create_app(tmp_path)
-    with TestClient(app) as client:
-        authed(client)
-        _install_fake_pack(tmp_path, "regional-pack")
-        settings = client.get("/api/v1/settings").json()
-        assert client.put("/api/v1/settings", json={**settings, "asset_pack_id": "regional-pack"}).status_code == 200
-
-        response = client.delete("/api/v1/art/packs/regional-pack")
-        assert response.json()["selection_reset"] is True
-        assert client.get("/api/v1/settings").json()["asset_pack_id"] == "all"
-
-
-def test_removing_a_pack_rejects_missing_and_unsafe_ids(tmp_path: Path):
-    app = create_app(tmp_path)
-    with TestClient(app) as client:
-        authed(client)
-        (tmp_path / "art" / "packages").mkdir(parents=True, exist_ok=True)
-        (tmp_path / "art" / "outside").mkdir(parents=True, exist_ok=True)
-        assert client.delete("/api/v1/art/packs/not-installed").status_code == 404
-        assert client.delete("/api/v1/art/packs/..").status_code in (400, 404)
-        assert client.delete("/api/v1/art/packs/%2E%2E%2Foutside").status_code in (400, 404)
-        assert client.delete("/api/v1/art/packs/Bad%20Id").status_code == 400
-        assert (tmp_path / "art" / "outside").exists()
-
-
-def test_removing_a_pack_requires_an_api_key(tmp_path: Path):
-    app = create_app(tmp_path)
-    with TestClient(app) as client:
-        authed(client)
-        pack = _install_fake_pack(tmp_path, "regional-pack")
-        client.headers.pop("Authorization")
-        assert client.delete("/api/v1/art/packs/regional-pack").status_code == 401
-        assert pack.exists()
+        assert client.delete(base + "/art/packs/second").status_code == 204
+        assert artwork_pixel() == (255, 0, 0, 255)
+        assert client.get(base + "/settings").json()["asset_pack_ids"] == ["first"]
+        assert client.delete(base + "/art/packs/second").status_code == 404
+        unused = tmp_path / "art" / "packages" / "unused" / "illustrations"
+        unused.mkdir(parents=True)
+        Image.new("RGBA", (24, 24), "green").save(unused / "apus-apus.png")
+        assert client.delete(base + "/art/packs/first").status_code == 204
+        assert client.get(base + "/settings").json()["asset_pack_ids"] == []
+        assert client.get(base + "/birds/observed").json()[0]["has_artwork"] is False

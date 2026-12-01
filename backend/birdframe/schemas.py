@@ -5,10 +5,10 @@ import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
-class PublicSettings(BaseModel):
+class SettingsFields(BaseModel):
     location_label: str = Field(default="", max_length=200)
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
@@ -47,6 +47,12 @@ class PublicSettings(BaseModel):
     collage_density: Literal["sparse", "standard", "full"] = "standard"
     pose_preference: Literal["balanced", "perched", "flight"] = "balanced"
     asset_pack_id: str = "all"
+    asset_pack_ids: list[str] | None = Field(default=None, max_length=512)
+
+    @property
+    def pack_selection(self) -> str | list[str]:
+        return self.asset_pack_id if self.asset_pack_ids is None else self.asset_pack_ids
+
     asset_variant: Literal["illustrations", "sketches"] = "illustrations"
     package_catalog_url: str = ""
     display_api_enabled: bool = True
@@ -55,6 +61,7 @@ class PublicSettings(BaseModel):
     occurrence_threshold: float = Field(default=0.01, ge=0, le=1)
     occurrence_max_species: int = Field(default=100, ge=1, le=1000)
     occurrence_season: Literal["current", "all_year"] = "current"
+    generation_prompt: Literal["kachoe", "field_guide", "watercolor", "graphite"] = "kachoe"
     custom_prompt_addendum: str = Field(default="", max_length=4000)
     openrouter_model: str = Field(default="", max_length=250)
 
@@ -80,16 +87,16 @@ class PublicSettings(BaseModel):
             raise ValueError("Choose a six-digit hex color such as #f2e4c9")
         return value.lower()
 
-    @field_validator("longitude")
-    @classmethod
-    def require_coordinate_pair(cls, value: float | None, info) -> float | None:
-        latitude = info.data.get("latitude")
-        if (latitude is None) != (value is None):
+
+class PublicSettings(SettingsFields):
+    @model_validator(mode="after")
+    def require_coordinate_pair(self) -> PublicSettings:
+        if (self.latitude is None) != (self.longitude is None):
             raise ValueError("Enter both latitude and longitude, or leave both blank")
-        return value
+        return self
 
 
-class SettingsUpdate(PublicSettings):
+class SettingsUpdate(SettingsFields):
     openrouter_api_key: str | None = Field(default=None, min_length=1)
     birdweather_token: str | None = Field(default=None, min_length=1)
     ebird_api_key: str | None = Field(default=None, min_length=1)
