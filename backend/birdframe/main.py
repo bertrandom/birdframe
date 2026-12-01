@@ -23,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
+from pydantic import ValidationError
 
 from . import __version__
 from .avianvisitors import fetch_avianvisitors_catalog, install_avianvisitors_bundle
@@ -31,7 +32,7 @@ from .adapters import (AdapterError, BirdNETGoClient, BirdWeatherClient, EO1Clie
 from .auth import api_key_prefix, generate_api_key, hash_api_key, hash_password
 from .compositor import (SpeciesCount, collage_image, group_detections, journal_image,
                          latest_visitor_image, load_species_asset, species_has_asset, spotlight_image)
-from .packages import MAX_ARCHIVE_BYTES, PackageError, SAFE_ID, fetch_catalog, install_archive, install_package, install_package_url, remove_package
+from .packages import MAX_ARCHIVE_BYTES, PackageError, SAFE_ID, fetch_catalog, install_archive, install_package, install_package_url
 from .schemas import (ApiKeyCreate, ApiKeyCreated, ApiKeyOut, AuthMe, BootstrapRequest, CompositionSummary,
                       Detection, DetectionCreate, JobRequest, LoginRequest, PackageInstallRequest,
                       PackageUrlInstallRequest, AvianVisitorsInstallRequest, PublicSettings, SettingsResponse, SettingsUpdate,
@@ -136,8 +137,17 @@ def remove_paper_background(image: Image.Image, paper: str = "#f2e4c9") -> Image
     return image
 
 
-def style_prompt(common_name: str, scientific_name: str, pose: str, addendum: str) -> str:
-    return f"""Generate a {pose} {common_name} ({scientific_name}) in the style of an Edo-period Japanese kachō-e woodblock print. Render with very few marks: two to four flat color zones with sharp boundaries, confident sumi-e ink linework, and soft watercolor washes. Use an earthy restrained palette of burnt umber, ochre, indigo, vermillion, and muted greens. Keep eye, beak, and feet crisp in ink. Match diagnostic field marks and proportions of this exact species.
+GENERATION_PROMPTS = {
+    "kachoe": ("Kachō-e woodblock", "in the style of an Edo-period Japanese kachō-e woodblock print. Render with very few marks: two to four flat color zones with sharp boundaries, confident sumi-e ink linework, and soft watercolor washes. Use an earthy restrained palette of burnt umber, ochre, indigo, vermillion, and muted greens. Keep eye, beak, and feet crisp in ink. Match diagnostic field marks and proportions of this exact species."),
+    "field_guide": ("Natural-history illustration", "as a traditional field-guide plate. Use accurate proportions, diagnostic plumage and finely rendered feathers with restrained, true-to-life colors."),
+    "watercolor": ("Watercolor study", "as a transparent watercolor study. Use soft layered washes within a clean silhouette, with crisp eye, beak, feet and diagnostic plumage."),
+    "graphite": ("Graphite study", "as a monochrome graphite drawing. Use fine hatching and controlled tonal shading to show diagnostic markings and feather groups. Keep the cream ground clear."),
+}
+
+
+def style_prompt(common_name: str, scientific_name: str, pose: str, addendum: str, preset: str = "kachoe") -> str:
+    _, direction = GENERATION_PROMPTS[preset]
+    return f"""Generate a {pose} {common_name} ({scientific_name}) {direction}
 
 Use one consistent warm cream aged-mulberry-paper ground filling the entire image. No branch, twig, perch, foliage, scenery, border, caption, signature, text, watermark, or shadow. The perch is implied by toe posture and never drawn. The whole bird must fit inside the frame with generous padding. Exactly two wings, two legs, one head, one beak, and one tail. For perched pose use one folded wing and visible small feet; for flight use two naturally extended wings and tucked or swept-back feet.
 
@@ -235,6 +245,24 @@ class BirdFrameService:
             self.log("info", "Visitor spotlight ended; resuming the collage")
             await self.render()
 
+    def compose(self, settings: PublicSettings):
+        if settings.display_mode == "journal":
+            # The journal counts a real day: everything since local midnight
+            # in the configured timezone, not the configurable collage window.
+            local = datetime.now(UTC).astimezone(_settings_timezone(settings))
+            midnight = local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+            detections = self.store.detections_since(midnight, min_confidence=settings.confidence_threshold)
+        else:
+            detections = self.store.recent_detections(settings.collage_hours, min_confidence=settings.confidence_threshold)
+        grouped = group_detections(detections)
+        if settings.display_mode == "latest_visitor":
+            image, species = latest_visitor_image(grouped, settings, self.store.art_dir)
+        elif settings.display_mode == "journal":
+            image, species = journal_image(grouped, settings, self.store.art_dir)
+        else:
+            image, species = collage_image(grouped, settings, self.store.art_dir)
+        return image, species
+
     async def render(self) -> dict[str, Any]:
         async with self.render_lock:
             settings = self.store.get_settings()
@@ -243,21 +271,7 @@ class BirdFrameService:
                 assert self.spotlight is not None
                 image, species = spotlight_image(self.spotlight, settings, self.store.art_dir)
                 return self._save_composition("spotlight", image, species, previous, spotlight=self.spotlight)
-            if settings.display_mode == "journal":
-                # The journal counts a real day: everything since local midnight
-                # in the configured timezone, not the configurable collage window.
-                local = datetime.now(UTC).astimezone(_settings_timezone(settings))
-                midnight = local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
-                detections = self.store.detections_since(midnight, min_confidence=settings.confidence_threshold)
-            else:
-                detections = self.store.recent_detections(settings.collage_hours, min_confidence=settings.confidence_threshold)
-            grouped = group_detections(detections)
-            if settings.display_mode == "latest_visitor":
-                image, species = latest_visitor_image(grouped, settings, self.store.art_dir)
-            elif settings.display_mode == "journal":
-                image, species = journal_image(grouped, settings, self.store.art_dir)
-            else:
-                image, species = collage_image(grouped, settings, self.store.art_dir)
+            image, species = self.compose(settings)
             return self._save_composition(settings.display_mode, image, species, previous)
 
     def _save_composition(self, mode: str, image: Image.Image, species: list[dict[str, Any]],
@@ -381,7 +395,7 @@ class BirdFrameService:
                 target.mkdir(parents=True, exist_ok=True)
                 poses = ("perched", "in flight with wings spread") if request.poses == "both" else ("perched",)
                 for requested_pose in poses:
-                    response = await client.generate(model=model, prompt=style_prompt(common, scientific, requested_pose, settings.custom_prompt_addendum), size="1024x1024")
+                    response = await client.generate(model=model, prompt=style_prompt(common, scientific, requested_pose, settings.custom_prompt_addendum, settings.generation_prompt), size="1024x1024")
                     with Image.open(__import__("io").BytesIO(response.content)) as source:
                         asset = source.convert("RGBA")
                     if asset.getchannel("A").getextrema()[0] == 255:
@@ -772,7 +786,10 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
 
     @app.put("/api/v1/settings", response_model=SettingsResponse)
     async def put_settings(payload: SettingsUpdate) -> SettingsResponse:
-        result = store.save_settings(payload)
+        try:
+            result = store.save_settings(payload)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()[0]["msg"]) from exc
         service.log("info", f"Settings saved; active source is {result.detection_source}")
         await service.render()
         return result
@@ -793,7 +810,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
                 "count": item.count,
                 "confidence": item.confidence,
                 "latest_at": item.latest_at,
-                "has_artwork": species_has_asset(store.art_dir, item, settings.asset_pack_id, settings.asset_variant),
+                "has_artwork": species_has_asset(store.art_dir, item, settings.pack_selection, settings.asset_variant),
                 "image_url": f"{base}/api/v1/birds/image.png?" + urlencode({
                     "common_name": item.common_name,
                     "scientific_name": item.scientific_name,
@@ -803,6 +820,16 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             for item in group_detections(store.recent_detections(24, limit=5000, min_confidence=settings.confidence_threshold))
         ]
 
+    @app.get("/api/v1/birds/observed")
+    def observed_birds() -> list[dict[str, object]]:
+        settings = store.get_settings()
+        return [{
+            "common_name": item.common_name,
+            "scientific_name": item.scientific_name,
+            "detections": item.count,
+            "has_artwork": species_has_asset(store.art_dir, item, settings.pack_selection, settings.asset_variant),
+        } for item in store.observed_species(settings.confidence_threshold)]
+
     @app.get("/api/v1/birds/image.png")
     async def bird_image(common_name: str, scientific_name: str = "") -> Response:
         if not common_name.strip() or len(common_name) > 250 or len(scientific_name) > 250:
@@ -811,11 +838,48 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         asset = load_species_asset(store.art_dir, SpeciesCount(
             common_name=common_name, scientific_name=scientific_name, count=1,
             confidence=1, latest_at="",
-        ), "perched", settings.palette, settings.asset_pack_id, settings.asset_variant)
+        ), "perched", settings.palette, settings.pack_selection, settings.asset_variant)
         asset.thumbnail((480, 480), Image.Resampling.LANCZOS)
         output = BytesIO()
         asset.save(output, "PNG", optimize=True)
-        return Response(content=output.getvalue(), media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+        return Response(content=output.getvalue(), media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+    @app.post("/api/v1/art/preview")
+    async def preview_artwork(payload: SettingsUpdate) -> Response:
+        allowed = {"display_mode", "collage_style", "collage_hours", "collage_density",
+                   "paper_tone", "font_tone", "palette", "asset_pack_id", "asset_pack_ids",
+                   "asset_variant", "language", "labels_enabled", "legend_script_size",
+                   "collage_handwritten_names_enabled"}
+        saved = store.get_settings().model_dump()
+        saved.update(payload.model_dump(exclude_unset=True, include=allowed))
+        settings = PublicSettings.model_validate(saved)
+        async with service.render_lock:
+            image, _ = await asyncio.to_thread(service.compose, settings)
+        image.thumbnail((1280, 720), Image.Resampling.LANCZOS)
+        output = BytesIO()
+        image.save(output, "JPEG", quality=90)
+        return Response(output.getvalue(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.delete("/api/v1/art/packs/{package_id}", status_code=204)
+    async def delete_artwork_pack(package_id: str, request: Request) -> Response:
+        if not request.state.user["is_admin"]:
+            raise HTTPException(status_code=403, detail="Only an administrator can remove artwork packs")
+        if not SAFE_ID.fullmatch(package_id):
+            raise HTTPException(status_code=404, detail="Artwork pack not found")
+        pack = store.art_dir / "packages" / package_id
+        async with service.render_lock:
+            if pack.is_symlink() or not pack.is_dir():
+                raise HTTPException(status_code=404, detail="Artwork pack not found")
+            shutil.rmtree(pack)
+            settings = store.get_settings()
+            selection = settings.pack_selection
+            if isinstance(selection, list) and package_id in selection:
+                remaining = [name for name in selection if name != package_id]
+                store.save_settings(SettingsUpdate(asset_pack_ids=remaining))
+            elif selection == package_id:
+                store.save_settings(SettingsUpdate(asset_pack_ids=[]))
+        await service.render()
+        return Response(status_code=204)
 
     @app.get("/api/v1/art/packs")
     async def artwork_packs() -> list[dict[str, object]]:
@@ -827,36 +891,15 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         for package in sorted(item for item in root.iterdir() if item.is_dir()):
             illustration = next((path for path in (package / "illustrations", package / "assets" / "illustrations", package / "avian" / "assets" / "illustrations") if path.is_dir()), None)
             sketches = next((path for path in (package / "sketches", package / "assets" / "sketches", package / "avian" / "assets" / "sketches") if path.is_dir()), None)
-            if illustration or sketches:
+            native = package / "assets" / "species"
+            if illustration or sketches or native.is_dir():
                 result.append({
                     "id": package.name,
-                    "illustrations": len(list(illustration.glob("*.png"))) if illustration else 0,
+                    "illustrations": (len(list(illustration.glob("*.png"))) if illustration else 0)
+                                     + len(list(native.glob("*/*.png"))),
                     "sketches": len(list(sketches.glob("*.png"))) if sketches else 0,
                 })
         return result
-
-    @app.delete("/api/v1/art/packs/{pack_id}")
-    async def remove_artwork_pack(pack_id: str) -> dict[str, object]:
-        """Uninstall a pack. If it was the selected pack, fall back to all packs."""
-        if SAFE_ID.fullmatch(pack_id) is None:
-            raise HTTPException(status_code=400, detail="Invalid package id")
-        # Hold the render lock so a collage in progress never loses its art mid-draw.
-        async with service.render_lock:
-            try:
-                detached = remove_package(store.art_dir / "packages", pack_id)
-            except FileNotFoundError:
-                raise HTTPException(status_code=404, detail="Artwork pack is not installed") from None
-            except (PackageError, OSError) as exc:
-                raise HTTPException(status_code=500, detail=f"Could not remove artwork pack: {exc}") from exc
-            settings = store.get_settings()
-            selection_reset = settings.asset_pack_id == pack_id
-            if selection_reset:
-                public = settings.model_dump(include=set(PublicSettings.model_fields))
-                store.save_settings(SettingsUpdate(**{**public, "asset_pack_id": "all"}))
-        await asyncio.to_thread(shutil.rmtree, detached, True)
-        service.log("info", f"Artwork pack removed: {pack_id}" + (" (selection reset to all packs)" if selection_reset else ""))
-        await service.render()
-        return {"id": pack_id, "removed": True, "selection_reset": selection_reset}
 
     @app.post("/api/v1/detections", response_model=Detection, status_code=201)
     async def create_detection(payload: DetectionCreate) -> Detection:
@@ -988,7 +1031,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         maximum = max((item.count for item in items), default=1)
         return [{"common_name": item.common_name, "scientific_name": item.scientific_name,
                  "score": item.count / maximum, "score_label": "station_frequency", "detections": item.count,
-                 "has_artwork": species_has_asset(store.art_dir, item, settings.asset_pack_id, settings.asset_variant)}
+                 "has_artwork": species_has_asset(store.art_dir, item, settings.pack_selection, settings.asset_variant)}
                 for item in items if item.count / maximum >= settings.occurrence_threshold][:settings.occurrence_max_species]
 
     @app.get("/api/v1/art/packages/catalog")
@@ -1163,6 +1206,11 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
                 service.log("error", f"Package URL install job {job_id} failed: {exc}")
         asyncio.create_task(install())
         return {"id": job_id}
+
+    @app.get("/api/v1/art/prompts")
+    def generation_prompts() -> list[dict[str, str]]:
+        return [{"id": key, "name": name, "direction": direction}
+                for key, (name, direction) in GENERATION_PROMPTS.items()]
 
     @app.post("/api/v1/art/generate", status_code=202)
     async def generate_art(payload: JobRequest) -> dict[str, int]:

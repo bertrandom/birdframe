@@ -27,9 +27,41 @@
 * Find pack artwork for species whose scientific name has changed, such as
   Cooper's Hawk (*Astur cooperii*, formerly *Accipiter cooperii*) and Evening
   Grosbeak (*Hesperiphona vespertina*, formerly *Coccothraustes vespertinus*).
-* Remove installed artwork packs from Setup's **Installed packs** list or with
-  `DELETE /api/v1/art/packs/<id>`. Removing the selected pack switches artwork
-  back to all installed packs.
+* Merged BirdFrame 0.2.2 from upstream, including the redesigned Today,
+  Bird atlas, and Settings interface, Appearance previews, pack priority, and
+  generation prompts. The EO1 settings live under **Settings → EO1 &
+  schedule**, Today shows when a visitor spotlight ends, and portrait
+  compositions preview at their own shape. Today does not show a Frame
+  delivery confirmation, because the EO1 does not report one.
+* Upstream's pack removal (administrators only, `DELETE
+  /api/v1/art/packs/<id>` returning 204) replaces this fork's earlier version.
+  Removing a pack drops it from the pack priority list. Scientific-name
+  aliases still apply within each pack in the list.
+
+## 0.2.2
+
+* Redesigned the web interface around Today, Bird atlas, and Settings. Today
+  shows the latest composition beside recent visitors and distinguishes
+  preview from confirmed Frame delivery.
+* Grouped station configuration into dedicated Settings sections, enlarged
+  small labels and controls, and made sign-out available on mobile.
+* Render a preview from unsaved Frame appearance settings using station
+  detections and the same renderer as the Frame.
+* Choose and reorder artwork packs, remove installed packs, and preview their
+  priority. Generated artwork comes first, followed by the listed packs.
+  Add the packs you want to use before saving Appearance after upgrading.
+* Choose from four generation prompts and add optional instructions for
+  individual and bulk generation.
+* Report the full weekly species count and show individual generation
+  failures in the Atlas.
+
+## 0.2.1
+
+* Find missing artwork across the full detection history in the Atlas, including
+  species heard only once. Filter by artwork status and sort by detection count
+  or name. Bulk generation uses the same inventory.
+* Preserve omitted settings on save, including the occurrence threshold and the
+  display-token requirement.
 
 ## 0.2.0
 
